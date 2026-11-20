@@ -1,5 +1,9 @@
 garbage ai slop image viewer mainly for reading mango, do not download!!!111!!!!
 
+GIF images play automatically, including GIFs inside archives. Animation
+frames share the image cache budget; individual animations are limited to
+256 MiB of decoded frames.
+
 ## Build
 
 Requires the Rust toolchain.
@@ -15,4 +19,3 @@ Requires the Rust toolchain.
 Config lives in `%APPDATA%\miru\config.toml` (Windows),
 `~/Library/Application Support/miru/config.toml` (macOS),
 `~/.config/miru/config.toml` (Linux).
-

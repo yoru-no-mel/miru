@@ -5,7 +5,7 @@ use std::thread;
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 
-use crate::source::{DecodedImage, ImageSource, SourceError};
+use crate::source::{AnimationFrame, DecodedImage, ImageSource, SourceError};
 
 /// Job sent to decode workers (carries the source so workers stay generic).
 struct LoadJob {
@@ -331,6 +331,7 @@ pub struct TextureCache {
     order: VecDeque<usize>,
     bytes: usize,
     pub budget: usize,
+    animations: HashMap<usize, (Arc<[AnimationFrame]>, usize)>,
 }
 
 impl TextureCache {
@@ -340,6 +341,7 @@ impl TextureCache {
             order: VecDeque::new(),
             bytes: 0,
             budget: 256 * 1024 * 1024,
+            animations: HashMap::new(),
         }
     }
 
@@ -362,6 +364,11 @@ impl TextureCache {
         image: &DecodedImage,
         options: egui::TextureOptions,
     ) -> (egui::TextureHandle, u32, u32) {
+        // Preload and foreground workers can return the same image. Do not
+        // reset an animation (or upload a duplicate texture) when that happens.
+        if let Some((tex, w, h, _)) = self.get(index) {
+            return (tex, w, h);
+        }
         let name = format!("img-{index}");
         let color = egui::ColorImage::from_rgba_unmultiplied(
             [image.width as usize, image.height as usize],
@@ -370,7 +377,44 @@ impl TextureCache {
         let tex = ctx.load_texture(name, color, options);
         let len = image.byte_len();
         self.insert_handle(index, tex.clone(), len, image.width, image.height, image.full_size);
+        if !image.frames.is_empty() {
+            self.animations.insert(index, (Arc::clone(&image.frames), 0));
+        }
         (tex, image.width, image.height)
+    }
+
+    /// Upload only the visible animation's current frame; retain one GPU
+    /// texture per image rather than one per frame.
+    pub fn animate(
+        &mut self,
+        ctx: &egui::Context,
+        index: usize,
+        elapsed: std::time::Duration,
+        options: egui::TextureOptions,
+    ) {
+        let Some((frames, current)) = self.animations.get_mut(&index) else {
+            return;
+        };
+        let total: std::time::Duration = frames.iter().map(|f| f.delay).sum();
+        let mut position = elapsed.as_nanos() % total.as_nanos();
+        for (number, frame) in frames.iter().enumerate() {
+            if position < frame.delay.as_nanos() {
+                if number != *current {
+                    if let Some((tex, _, w, h, _)) = self.map.get_mut(&index) {
+                        let color = egui::ColorImage::from_rgba_unmultiplied(
+                            [*w as usize, *h as usize], &frame.rgba,
+                        );
+                        tex.set(color, options);
+                    }
+                    *current = number;
+                }
+                ctx.request_repaint_after(std::time::Duration::from_nanos(
+                    (frame.delay.as_nanos() - position) as u64,
+                ));
+                break;
+            }
+            position -= frame.delay.as_nanos();
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -411,6 +455,7 @@ impl TextureCache {
         self.order.pop_front();
         if let Some((_, len, _, _, _)) = self.map.remove(&candidate) {
             self.bytes = self.bytes.saturating_sub(len);
+            self.animations.remove(&candidate);
         }
         }
     }
@@ -424,6 +469,7 @@ impl TextureCache {
         self.map.clear();
         self.order.clear();
         self.bytes = 0;
+        self.animations.clear();
     }
 
     #[cfg(test)]
@@ -478,6 +524,50 @@ mod tests {
         assert!(c.map.contains_key(&1));
     }
 
+    #[test]
+    fn animation_advances_wraps_and_survives_duplicate_loads() {
+        let ctx = egui::Context::default();
+        let options = egui::TextureOptions::NEAREST;
+        let image = DecodedImage {
+            rgba: vec![255, 0, 0, 255],
+            width: 1,
+            height: 1,
+            full_size: None,
+            frames: vec![
+                AnimationFrame {
+                    rgba: vec![255, 0, 0, 255],
+                    delay: Duration::from_millis(50),
+                },
+                AnimationFrame {
+                    rgba: vec![0, 0, 255, 255],
+                    delay: Duration::from_millis(120),
+                },
+            ].into(),
+        };
+        let mut cache = TextureCache::new();
+        let (texture, _, _) = cache.insert(&ctx, 0, &image, options);
+        assert_eq!(cache.bytes, image.byte_len());
+        cache.animate(&ctx, 0, Duration::from_millis(49), options);
+        assert_eq!(cache.animations[&0].1, 0);
+        cache.animate(&ctx, 0, Duration::from_millis(50), options);
+        assert_eq!(cache.animations[&0].1, 1);
+        let (duplicate, _, _) = cache.insert(&ctx, 0, &image, options);
+        assert_eq!(texture.id(), duplicate.id());
+        assert_eq!(cache.animations[&0].1, 1);
+        cache.animate(&ctx, 0, Duration::from_millis(170), options);
+        assert_eq!(cache.animations[&0].1, 0);
+        // A delayed UI frame skips directly to the right animation frame.
+        cache.animate(&ctx, 0, Duration::from_millis(170 * 10 + 70), options);
+        assert_eq!(cache.animations[&0].1, 1);
+
+        cache.budget = image.byte_len();
+        cache.test_insert_dummy(&ctx, 1, image.byte_len());
+        assert!(!cache.animations.contains_key(&0));
+        cache.clear();
+        assert_eq!(cache.bytes, 0);
+        assert!(cache.animations.is_empty());
+    }
+
     struct SlowSource {
         delay: Duration,
         loaded: Mutex<Vec<usize>>,
@@ -497,6 +587,7 @@ mod tests {
                 width: 1,
                 height: 1,
                 full_size: None,
+                frames: Arc::from([]),
             })
         }
         fn source_label(&self) -> String {
@@ -525,6 +616,7 @@ mod tests {
                 width: 1,
                 height: 1,
                 full_size: None,
+                frames: Arc::from([]),
             })
         }
         fn source_label(&self) -> String {

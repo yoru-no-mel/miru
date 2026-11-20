@@ -52,6 +52,8 @@ pub struct App {
     /// Discrete scroll step queued by an Arrow Up/Down press, consumed in
     /// the canvas where the zoom geometry is known. None = no pending key.
     pending_key_scroll: Option<f32>,
+    animation_page: Option<usize>,
+    animation_started: Instant,
 }
 
 /// Wheel scroll (points) that must accumulate at an image edge before the
@@ -127,6 +129,8 @@ impl App {
             wheel_accum: 0.0,
             pan_target: egui::Vec2::ZERO,
             pending_key_scroll: None,
+            animation_page: None,
+            animation_started: Instant::now(),
         };
         // Chrome (titlebar + hotbar) starts hidden: each auto-reveals when
         // the cursor enters its edge zone (see chrome auto-hide below).
@@ -219,6 +223,7 @@ impl App {
                 self.source_label = label;
                 self.textures.clear();
                 self.full_textures.clear();
+                self.animation_page = None;
                 self.loader.set_source(arc);
                 if !self.locked {
                     self.reset_zoom();
@@ -472,6 +477,10 @@ impl App {
         for msg in self.loader.poll() {
             match msg {
                 LoaderMsg::Decoded { index, image, .. } => {
+                    if index == self.playlist.cursor() && self.textures.get(index).is_none() {
+                        self.animation_page = Some(index);
+                        self.animation_started = Instant::now();
+                    }
                     let _ = self
                         .textures
                         .insert(ctx, index, &image, tex_options);
@@ -743,6 +752,14 @@ impl eframe::App for App {
                 }
 
                 // Current texture (clone handle; cheap Arc).
+                if self.animation_page != Some(cursor) {
+                    self.animation_page = Some(cursor);
+                    self.animation_started = Instant::now();
+                }
+                let elapsed = self.animation_started.elapsed();
+                let options = self.filter.texture_options();
+                self.textures.animate(ctx, cursor, elapsed, options);
+                self.full_textures.animate(ctx, cursor, elapsed, options);
                 let tex = self.textures.get(cursor);
                 if let Some((handle, w, h, full_size)) = tex {
                     // Zoom geometry is anchored to the FULL resolution when

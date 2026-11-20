@@ -9,6 +9,14 @@ pub use archive::{open_source, ArchiveSource};
 pub use fs::FsSource;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub struct AnimationFrame {
+    pub rgba: Vec<u8>,
+    pub delay: Duration,
+}
 
 /// A decoded image ready for texture upload.
 #[derive(Debug, Clone)]
@@ -19,11 +27,14 @@ pub struct DecodedImage {
     /// Original dimensions when this decode was downscaled (preview tier).
     /// `None` when the decode is at full resolution.
     pub full_size: Option<(u32, u32)>,
+    /// Composited GIF frames, including the first frame. Empty for still images.
+    pub frames: Arc<[AnimationFrame]>,
 }
 
 impl DecodedImage {
     pub fn byte_len(&self) -> usize {
         self.rgba.len()
+            + self.frames.iter().map(|frame| frame.rgba.len()).sum::<usize>()
     }
 }
 
@@ -200,6 +211,9 @@ pub const MAX_FULL_EDGE: u32 = 16384;
 /// Decode raw image bytes to RGBA8 (preview tier: downscales very large
 /// images, reporting the original size in `DecodedImage::full_size`).
 pub fn decode_bytes(bytes: &[u8]) -> Result<DecodedImage, SourceError> {
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return decode_gif(bytes, MAX_PREVIEW_EDGE);
+    }
     let dyn_img =
         image::load_from_memory(bytes).map_err(|e| SourceError::Decode(format!("{e}")))?;
     let (w, h) = (dyn_img.width(), dyn_img.height());
@@ -218,12 +232,16 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<DecodedImage, SourceError> {
         width,
         height,
         full_size: (width != w || height != h).then_some((w, h)),
+        frames: Arc::from([]),
     })
 }
 
 /// Full-resolution decode (zoom tier). Only clamped at the GPU texture
 /// limit; `full_size` stays `None` since the result is already full-res.
 pub fn decode_bytes_full(bytes: &[u8]) -> Result<DecodedImage, SourceError> {
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return decode_gif(bytes, MAX_FULL_EDGE);
+    }
     let dyn_img =
         image::load_from_memory(bytes).map_err(|e| SourceError::Decode(format!("{e}")))?;
     let (w, h) = (dyn_img.width(), dyn_img.height());
@@ -242,6 +260,63 @@ pub fn decode_bytes_full(bytes: &[u8]) -> Result<DecodedImage, SourceError> {
         width,
         height,
         full_size: None,
+        frames: Arc::from([]),
+    })
+}
+
+fn decode_gif(bytes: &[u8], max_edge: u32) -> Result<DecodedImage, SourceError> {
+    use image::{AnimationDecoder, ImageDecoder};
+
+    let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes))
+        .map_err(|e| SourceError::Decode(e.to_string()))?;
+    let (w, h) = decoder.dimensions();
+    let mut frames = Vec::new();
+    let mut decoded_bytes = 0usize;
+    let mut dimensions = (w, h);
+    // The image decoder handles transparency, frame offsets and disposal.
+    for frame in decoder.into_frames() {
+        let frame = frame.map_err(|e| SourceError::Decode(e.to_string()))?;
+        let (numer, denom) = frame.delay().numer_denom_ms();
+        let delay = Duration::from_secs_f64(numer as f64 / denom as f64 / 1000.0);
+        // Zero/very short delays are commonly used to mean the browser default.
+        let delay = if delay < Duration::from_millis(20) {
+            Duration::from_millis(100)
+        } else {
+            delay
+        };
+        let buffer = frame.into_buffer();
+        let img = image::DynamicImage::ImageRgba8(buffer);
+        let img = if w.max(h) > max_edge {
+            img.thumbnail(max_edge, max_edge)
+        } else {
+            img
+        };
+        let rgba = img.into_rgba8();
+        dimensions = rgba.dimensions();
+        decoded_bytes += rgba.len();
+        if decoded_bytes > 256 * 1024 * 1024 {
+            return Err(SourceError::Decode(
+                "GIF exceeds the 256 MiB animation limit".into(),
+            ));
+        }
+        frames.push(AnimationFrame {
+            rgba: rgba.into_raw(),
+            delay,
+        });
+    }
+    let first = frames
+        .first()
+        .ok_or_else(|| SourceError::Decode("GIF has no frames".into()))?;
+    let rgba = first.rgba.clone();
+    if frames.len() == 1 {
+        frames.clear();
+    }
+    Ok(DecodedImage {
+        rgba,
+        width: dimensions.0,
+        height: dimensions.1,
+        full_size: (max_edge == MAX_PREVIEW_EDGE && dimensions != (w, h)).then_some((w, h)),
+        frames: frames.into(),
     })
 }
 
