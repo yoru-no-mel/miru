@@ -767,16 +767,28 @@ impl eframe::App for App {
                     // the sharp full-res texture arrives; the preview is
                     // simply stretched into the same rect until then.
                     let (zoom_w, zoom_h) = full_size.unwrap_or((w, h));
-                    let (dw, dh) =
-                        self.zoom
-                            .draw_size(zoom_w as f32, zoom_h as f32, avail.x, avail.y);
+                    let pixels_per_point = ctx.pixels_per_point();
+                    let (dw, dh) = self.zoom.draw_size(
+                        zoom_w as f32,
+                        zoom_h as f32,
+                        avail.x,
+                        avail.y,
+                        pixels_per_point,
+                    );
+                    // Keep button/keyboard/pinch zoom relative to the displayed
+                    // fit size instead of jumping back to a stale 100% scale.
+                    if self.zoom.fit_mode != FitMode::Free {
+                        let drawn_width = if self.zoom.swapped_dimensions() { dh } else { dw };
+                        self.zoom.scale = drawn_width * pixels_per_point / zoom_w as f32;
+                    }
                     // Zoomed past the preview's native resolution: decode
                     // the full-resolution image in the background. Only
                     // request while it is not cached yet — the cache check
                     // keeps this a one-shot decode instead of re-decoding
                     // and re-uploading the full texture every frame.
                     if full_size.is_some()
-                        && dw > w as f32
+                        && (if self.zoom.swapped_dimensions() { dh } else { dw })
+                            * pixels_per_point > w as f32
                         && self.full_textures.get(cursor).is_none()
                     {
                         self.loader
@@ -902,6 +914,7 @@ impl eframe::App for App {
                                 zoom_h as f32,
                                 avail.x,
                                 avail.y,
+                                pixels_per_point,
                             );
                             let after_scale = ndw / dw.max(1.0);
                             let after = before * after_scale;

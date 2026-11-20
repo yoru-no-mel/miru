@@ -89,8 +89,16 @@ impl ZoomState {
 
     /// Compute the draw size for an image of `img` inside `available`,
     /// honoring fit mode / free zoom. Returns (draw_width, draw_height)
-    /// in screen points, accounting for rotation swap.
-    pub fn draw_size(&self, img_w: f32, img_h: f32, avail_w: f32, avail_h: f32) -> (f32, f32) {
+    /// in screen points, accounting for rotation swap. Image dimensions are
+    /// physical pixels: at 100%, one image pixel occupies one screen pixel.
+    pub fn draw_size(
+        &self,
+        img_w: f32,
+        img_h: f32,
+        avail_w: f32,
+        avail_h: f32,
+        pixels_per_point: f32,
+    ) -> (f32, f32) {
         if img_w <= 0.0 || img_h <= 0.0 || avail_w <= 0.0 || avail_h <= 0.0 {
             return (0.0, 0.0);
         }
@@ -112,8 +120,11 @@ impl ZoomState {
                 let s = avail_h / eh;
                 (ew * s, eh * s)
             }
-            FitMode::ActualSize => (ew, eh),
-            FitMode::Free => (ew * self.scale, eh * self.scale),
+            FitMode::ActualSize => (ew / pixels_per_point, eh / pixels_per_point),
+            FitMode::Free => (
+                ew * self.scale / pixels_per_point,
+                eh * self.scale / pixels_per_point,
+            ),
         }
     }
 }
@@ -126,7 +137,7 @@ mod tests {
     fn fit_window_scales_to_fit() {
         let z = ZoomState::default();
         // 200x100 image in 100x100 box -> 100x50
-        let (w, h) = z.draw_size(200.0, 100.0, 100.0, 100.0);
+        let (w, h) = z.draw_size(200.0, 100.0, 100.0, 100.0, 1.0);
         assert!((w - 100.0).abs() < 0.01);
         assert!((h - 50.0).abs() < 0.01);
     }
@@ -160,7 +171,40 @@ mod tests {
     fn actual_size_ignores_scale() {
         let mut z = ZoomState::default();
         z.actual_size();
-        let (w, h) = z.draw_size(300.0, 200.0, 800.0, 600.0);
+        let (w, h) = z.draw_size(300.0, 200.0, 800.0, 600.0, 1.0);
         assert_eq!((w as i32, h as i32), (300, 200));
+    }
+
+    #[test]
+    fn original_size_matches_physical_pixels_on_high_dpi_displays() {
+        let mut z = ZoomState::default();
+        z.actual_size();
+        for dpi in [1.0, 1.5, 2.0, 3.0] {
+            let (w, h) = z.draw_size(800.0, 600.0, 1000.0, 800.0, dpi);
+            assert!((w * dpi - 800.0).abs() < 0.01);
+            assert!((h * dpi - 600.0).abs() < 0.01);
+        }
+        z.rotate_cw();
+        assert_eq!(z.draw_size(800.0, 600.0, 1000.0, 800.0, 2.0), (300.0, 400.0));
+    }
+
+    #[test]
+    fn zoom_from_original_size_is_relative_to_physical_pixels() {
+        let mut z = ZoomState::default();
+        z.actual_size();
+        z.zoom_in();
+        assert_eq!(z.draw_size(800.0, 600.0, 1000.0, 800.0, 2.0), (500.0, 375.0));
+    }
+
+    #[test]
+    fn fit_modes_are_independent_of_display_density() {
+        let mut z = ZoomState::default();
+        for mode in [FitMode::FitWindow, FitMode::FitWidth, FitMode::FitHeight] {
+            z.fit_mode = mode;
+            assert_eq!(
+                z.draw_size(800.0, 600.0, 1000.0, 800.0, 1.0),
+                z.draw_size(800.0, 600.0, 1000.0, 800.0, 2.0),
+            );
+        }
     }
 }
