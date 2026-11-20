@@ -34,7 +34,7 @@ pub struct App {
     locked: bool,
     maximized: bool,
     fullscreen: bool,
-    status: Option<(String, Instant)>,
+    status: Option<crate::chrome::toast::StatusToast>,
     last_viewport_size: Option<egui::Vec2>,
     pending_window_size: Option<(f32, f32)>,
     slideshow: bool,
@@ -151,7 +151,11 @@ impl App {
     }
 
     fn set_status(&mut self, msg: impl Into<String>) {
-        self.status = Some((msg.into(), Instant::now()));
+        self.status = Some(crate::chrome::toast::StatusToast::new(msg, false));
+    }
+
+    fn set_error(&mut self, msg: impl Into<String>) {
+        self.status = Some(crate::chrome::toast::StatusToast::new(msg, true));
     }
 
     /// Reset zoom to the persisted default fit mode (used on open/navigate).
@@ -233,7 +237,7 @@ impl App {
                 self.save_config();
                 self.set_status(format!("Opened {} ({} images)", path.display(), total));
             }
-            Err(e) => self.set_status(format!("Cannot open '{}': {e}", path.display())),
+            Err(e) => self.set_error(format!("Cannot open '{}': {e}", path.display())),
         }
     }
 
@@ -302,7 +306,7 @@ impl App {
         };
         let (items, idx) = crate::source::fs::openable_siblings(&cur);
         if idx == usize::MAX {
-            self.set_status("Current file/folder is gone");
+            self.set_error("Current file/folder is gone");
             return;
         }
         let target = if delta < 0 {
@@ -500,7 +504,7 @@ impl App {
                 }
                 LoaderMsg::Failed { index, error, .. } => {
                     if index == self.playlist.cursor() {
-                        self.set_status(format!(
+                        self.set_error(format!(
                             "Cannot decode '{}': {error}",
                             self.entry_name(index)
                         ));
@@ -1057,25 +1061,8 @@ impl eframe::App for App {
         }
 
         // ---- Status toast: brief message floating above the pill ----
-        if let Some((msg, t)) = &self.status {
-            if now.duration_since(*t) < std::time::Duration::from_secs(5) {
-                egui::Area::new(egui::Id::new("status-toast"))
-                    .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -86.0))
-                    .show(ctx, |ui| {
-                        egui::Frame::new()
-                            .fill(crate::theme::CHROME_BG)
-                            .corner_radius(6.0)
-                            .inner_margin(egui::Margin::symmetric(10, 6))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    egui::RichText::new(msg)
-                                        .size(12.0)
-                                        .color(crate::theme::TEXT_DIM),
-                                );
-                            });
-                    });
-                ctx.request_repaint_after(std::time::Duration::from_millis(200));
-            }
+        if let Some(toast) = &self.status {
+            toast.show(ctx, now);
         }
 
         // ---- Drop overlay: shown while files hover the window ----

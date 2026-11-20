@@ -3,6 +3,7 @@ pub mod frame;
 pub mod hotbar;
 pub mod seekbar;
 pub mod titlebar;
+pub mod toast;
 
 pub use context_menu::{ContextMenuAction, menu_frame, show_image_context_menu};
 pub use hotbar::{HotbarAction, HotbarAction::Seek};
