@@ -269,6 +269,8 @@ impl App {
             // Reached the end: stop the slideshow (no wrap in v1).
             self.slideshow = false;
             self.set_status("Slideshow finished (end of list)");
+        } else if !self.playlist.is_empty() {
+            self.set_status("This is the last image");
         }
     }
 
@@ -321,7 +323,7 @@ impl App {
             None => self.set_status(if delta < 0 {
                 "No previous file/folder"
             } else {
-                "No next file/folder"
+                "This is the last file/folder"
             }),
         }
     }
